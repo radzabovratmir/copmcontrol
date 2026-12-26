@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<title>Пульт</title>
+<style>
+:root{--bg:#0e1420;--panel:#171f2e;--key:#263147;--text:#eaf0fa;--accent:#ffb627;color-scheme:dark}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--text);font:16px system-ui,sans-serif}
+body{display:flex;flex-direction:column;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+#view{flex:1;min-height:0;position:relative;overflow:hidden;touch-action:none}
+canvas{position:absolute;left:0;top:0}
+#bar{display:flex;gap:6px;padding:6px;overflow-x:auto;background:var(--panel)}
+button{flex:none;min-width:48px;height:44px;padding:0 12px;border:0;border-radius:10px;background:var(--key);color:var(--text);font:inherit}
+button:active{background:var(--accent);color:#000}
+input{-webkit-user-select:text;user-select:text;font-size:16px}
+#kbd{position:fixed;left:0;bottom:0;width:1px;height:1px;opacity:0}
+#login{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:var(--bg);text-align:center;padding:20px}
+#pin{width:220px;padding:10px;font-size:28px;text-align:center;color:var(--text);background:var(--panel);border:2px solid var(--accent);border-radius:12px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<div id="view"><canvas id="screen"></canvas></div>
+<div id="bar"><button id="kb">⌨️ Клава</button><button id="snd">🔇 Звук</button><button id="mon">🖥️ Монитор</button></div>
+<input id="kbd" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+<div id="login">
+  <b id="msg">Введи PIN с экрана компа</b>
+  <input id="pin" inputmode="numeric">
+  <button id="go">Подключиться</button>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const view = $('view'), cv = $('screen'), ctx = cv.getContext('2d'), kbd = $('kbd'), bar = $('bar');
+let ws, retry, pin = location.hash.slice(1);
+let zoom = 1, ox = 0, oy = 0;
+const send = m => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); };
+
+function connect() {
+  clearTimeout(retry);
+  if (ws) { ws.onclose = ws.onmessage = null; ws.close(); }
+  let denied = false;
+  ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.onopen = () => ws.send(JSON.stringify({pin}));
+  ws.onmessage = async e => {
+    if (typeof e.data === 'string') { denied = true; return; }
+    const img = await createImageBitmap(e.data);
+    $('login').hidden = true;
+    if (cv.width !== img.width || cv.height !== img.height) {
+      cv.width = img.width; cv.height = img.height; layout();
+    }
+    ctx.drawImage(img, 0, 0);
+    img.close();
+    send({t: 'ack'});
+  };
+  ws.onclose = () => {
+    $('login').hidden = false;
+    $('msg').textContent = denied ? 'PIN не подошёл. После 10 ошибок перезапусти пульт на компе' : 'Нет связи, пробую ещё…';
+    if (!denied) retry = setTimeout(connect, 2000);
+  };
+}
+$('go').onclick = () => { pin = $('pin').value.trim(); connect(); };
+
+function layout() {
+  const W = view.clientWidth, H = view.clientHeight;
+  const k = Math.min(W / cv.width, H / cv.height) * zoom;
+  const w = cv.width * k, h = cv.height * k;
+  const fit = (o, size, max) => size <= max ? (max - size) / 2 : Math.min(0, Math.max(max - size, o));
+  ox = fit(ox, w, W); oy = fit(oy, h, H);
+  Object.assign(cv.style, {width: w + 'px', height: h + 'px', left: ox + 'px', top: oy + 'px'});
+}
+visualViewport.addEventListener('resize', () => {
+  document.body.style.height = visualViewport.height + 'px';
+  scrollTo(0, 0); layout();
+});
+
+// жесты
+let mode, sx, sy, ly, at, hold, pinch, tap = {time: 0};
+const clamp = v => Math.min(0.999, Math.max(0, v));
+function pos(t) {
+  const r = cv.getBoundingClientRect();
+  return {x: clamp((t.clientX - r.left) / r.width), y: clamp((t.clientY - r.top) / r.height)};
+}
+function two([a, b]) {
+  const r = view.getBoundingClientRect();
+  return {d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY),
+          x: (a.clientX + b.clientX) / 2 - r.left, y: (a.clientY + b.clientY) / 2 - r.top};
+}
+const on = (name, fn) => view.addEventListener(name, e => { e.preventDefault(); fn(e); }, {passive: false});
+
+on('touchstart', e => {
+  clearTimeout(hold);
+  if (e.touches.length > 1) {
+    if (mode === 'drag') send({t: 'up'});
+    mode = 'zoom';
+    pinch = {...two(e.touches), zoom, ox, oy};
+    return;
+  }
+  const t = e.touches[0];
+  mode = 'tap'; sx = t.clientX; sy = ly = t.clientY; at = pos(t);
+  hold = setTimeout(() => { mode = 'hold'; navigator.vibrate?.(30); }, 450);
+});
+
+on('touchmove', e => {
+  if (mode === 'zoom') {
+    if (e.touches.length < 2) return;
+    const p = two(e.touches);
+    zoom = Math.min(6, Math.max(1, pinch.zoom * p.d / pinch.d));
+    const k = zoom / pinch.zoom;
+    ox = p.x - (pinch.x - pinch.ox) * k;
+    oy = p.y - (pinch.y - pinch.oy) * k;
+    layout();
+    return;
+  }
+  const t = e.touches[0];
+  const moved = Math.hypot(t.clientX - sx, t.clientY - sy) > 10;
+  if (moved && mode === 'tap') { clearTimeout(hold); mode = 'scroll'; }
+  if (moved && mode === 'hold') { mode = 'drag'; send({t: 'down', ...at}); }
+  if (mode === 'drag') send({t: 'move', ...pos(t)});
+  if (mode === 'scroll') {
+    const steps = Math.trunc((t.clientY - ly) / 30);
+    if (steps) { send({t: 'scroll', dy: steps, ...at}); ly += steps * 30; }
+  }
+});
+
+on('touchend', e => {
+  clearTimeout(hold);
+  if (e.touches.length) return;
+  if (mode === 'tap') {
+    const now = Date.now();
+    // второй тап рядом бьёт в ту же точку, чтобы получился двойной клик
+    if (now - tap.time < 400 && Math.hypot(sx - tap.sx, sy - tap.sy) < 30) at = tap.at;
+    tap = {time: now, sx, sy, at};
+    send({t: 'click', ...at});
+  }
+  if (mode === 'hold') send({t: 'click', right: true, ...at});
+  if (mode === 'drag') send({t: 'up'});
+  mode = null;
+});
+on('touchcancel', () => { clearTimeout(hold); if (mode === 'drag') send({t: 'up'}); mode = null; });
+
+// кнопки
+const KEYS = {esc: 'Esc', enter: 'Enter', backspace: '⌫', tab: 'Tab', win: '⊞ Win', alttab: 'Alt+Tab',
+  altf4: 'Alt+F4', copy: 'Копировать', paste: 'Вставить', undo: 'Отменить', all: 'Выделить всё', del: 'Del',
+  left: '←', up: '↑', down: '↓', right: '→', voldown: '🔉', volup: '🔊', play: '⏯'};
+for (const [k, label] of Object.entries(KEYS)) {
+  const b = document.createElement('button');
+  b.textContent = label;
+  b.onclick = () => send({t: 'key', k});
+  bar.append(b);
+}
+bar.addEventListener('mousedown', e => e.preventDefault()); // чтобы клава не закрывалась
+
+// клавиатура телефона
+const PAD = '     ';
+let prev = PAD;
+function reset() { kbd.value = prev = PAD; kbd.setSelectionRange(PAD.length, PAD.length); }
+$('kb').onclick = () => {
+  if (document.activeElement === kbd) return kbd.blur();
+  kbd.focus(); reset();
+};
+kbd.addEventListener('input', () => {
+  const a = [...prev], b = [...kbd.value];
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  for (let n = i; n < a.length; n++) send({t: 'key', k: 'backspace'});
+  if (b.length > i) send({t: 'text', s: b.slice(i).join('')});
+  prev = kbd.value;
+  if (b.length < 2) reset();
+});
+kbd.addEventListener('keydown', e => { if (e.key === 'Enter') { send({t: 'key', k: 'enter'}); reset(); } });
+
+// монитор по кругу
+$('mon').onclick = () => { send({t: 'monitor'}); zoom = 1; layout(); };
+
+// звук компа
+let actx, aws, when = 0;
+function stopSound() {
+  if (aws) { aws.onclose = aws.onmessage = null; aws.close(); aws = null; }
+  if (actx) { actx.close(); actx = null; }
+  $('snd').textContent = '🔇 Звук';
+}
+$('snd').onclick = () => {
+  if (actx) return stopSound();
+  if (navigator.audioSession) navigator.audioSession.type = 'playback';
+  actx = new (window.AudioContext || window.webkitAudioContext)({sampleRate: 48000});
+  actx.resume();
+  when = 0;
+  aws = new WebSocket(`ws://${location.host}/audio`);
+  aws.binaryType = 'arraybuffer';
+  aws.onopen = () => aws.send(JSON.stringify({pin}));
+  aws.onclose = stopSound;
+  aws.onmessage = e => {
+    if (typeof e.data === 'string') return;
+    const pcm = new Int16Array(e.data), n = pcm.length / 2;
+    const buf = actx.createBuffer(2, n, 48000);
+    for (let c = 0; c < 2; c++) {
+      const out = buf.getChannelData(c);
+      for (let i = 0; i < n; i++) out[i] = pcm[i * 2 + c] / 32768;
+    }
+    const now = actx.currentTime;
+    if (when < now) when = now + 0.1; // запас против заиканий
+    if (when > now + 0.4) return; // отстали, кусок выкидываем
+    const src = actx.createBufferSource();
+    src.buffer = buf; src.connect(actx.destination);
+    src.start(when); when += buf.duration;
+  };
+  $('snd').textContent = '🔊 Звук';
+};
+
+if (pin) connect();
+</script>
+</body>
+</html>
