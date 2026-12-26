@@ -32,5 +32,24 @@ if errorlevel 1 (
 )
 
 echo [3/3] Zapuskayu pult...
-".venv\Scripts\python.exe" server.py
-if errorlevel 1 pause
+start "Pult server" ".venv\Scripts\python.exe" server.py
+
+echo Ozhidayu zapusk servera...
+set /a attempts=0
+:wait_for_server
+if %attempts% GEq 30 goto server_failed
+curl.exe -fsS http://127.0.0.1:8765/qr >nul 2>&1
+if not errorlevel 1 goto open_qr
+timeout /t 1 /nobreak >nul
+set /a attempts+=1
+goto wait_for_server
+
+:open_qr
+start "" http://127.0.0.1:8765/qr
+echo QR-kod otkryt v brauzere.
+exit /b 0
+
+:server_failed
+echo Server ne zapustilsya. Prover okno Pult server.
+pause
+exit /b 1

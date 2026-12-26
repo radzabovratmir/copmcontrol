@@ -235,6 +235,46 @@ async def index(_):
     return web.FileResponse(HTML)
 
 
+async def qr_page(address):
+    return web.Response(
+        text=f"""<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Подключение к пульту</title>
+<style>
+:root{{color-scheme:dark;font-family:system-ui,sans-serif;background:#0e1420;color:#eaf0fa}}
+body{{min-height:100vh;margin:0;display:flex;align-items:center;justify-content:center;text-align:center}}
+.card{{background:#171f2e;padding:24px;border-radius:16px}}
+img{{display:block;width:min(70vw,320px);height:auto;margin:16px auto;background:white;padding:12px;border-radius:8px}}
+code{{font-size:24px;color:#ffb627}}
+</style>
+</head>
+<body>
+<main class="card">
+  <h1>Наведи телефон на QR-код</h1>
+  <img src="/qr.svg" alt="QR-код для подключения">
+  <div>или открой: <code>{address}/#{PIN}</code></div>
+</main>
+</body>
+</html>""",
+        content_type="text/html",
+    )
+
+
+async def qr_svg(address):
+    import qrcode
+    from qrcode.image.svg import SvgPathImage
+
+    qr = qrcode.QRCode(border=2)
+    qr.add_data(f"{address}/#{PIN}")
+    qr.make(fit=True)
+    output = io.BytesIO()
+    qr.make_image(image_factory=SvgPathImage).save(output)
+    return web.Response(body=output.getvalue(), content_type="image/svg+xml")
+
+
 def my_ip():
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         try:
@@ -257,5 +297,11 @@ if __name__ == "__main__":
     except Exception:
         pass  # без QR тоже норм, адрес выше
     app = web.Application()
-    app.add_routes([web.get("/", index), web.get("/ws", ws_handler), web.get("/audio", audio_handler)])
+    app.add_routes([
+        web.get("/", index),
+        web.get("/qr", lambda _request: qr_page(url)),
+        web.get("/qr.svg", lambda _request: qr_svg(url)),
+        web.get("/ws", ws_handler),
+        web.get("/audio", audio_handler),
+    ])
     web.run_app(app, host="0.0.0.0", port=PORT, print=None)
